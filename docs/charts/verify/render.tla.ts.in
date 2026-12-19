@@ -1,0 +1,29 @@
+// Insert source
+let scenario = "";
+let index = 0;
+let event = "";
+let server = false;
+let browser = false;
+let complete = false;
+
+export function start(name: Scenario) {
+  if (scenario !== "") return;
+  scenario = name;
+  server = true;
+}
+
+export function next() {
+  if (scenario === "" || index === traces[scenario].length) return;
+  event = traces[scenario][index];
+  index++;
+  if (event === "newPage") browser = true;
+  if (event === "browserClose") browser = false;
+  if (event === "serverClose") server = false;
+  if (event === "13 files") complete = true;
+}
+
+const done = () => event === "success" || event === "failure";
+export const attemptedCleanup = () => !done() || (!server && !browser);
+export const reportsFailure = () => !done() || (event === "success") === (scenario === "clean");
+export const cleanRunWritesAll = () => !done() || scenario !== "clean" || complete;
+export const keepsPreviousAssets = () => !event.endsWith(" files") || scenario === "clean";

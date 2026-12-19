@@ -1,0 +1,22 @@
+let input = "";
+let correct = true;
+
+// Both chart orientations, with the real canvas dimensions and axis limits.
+export function scale(vertical: boolean, color: "accent" | "neutral" | "unknown", position: -1 | 0 | 1 | 2 | 3) {
+  if (input !== "") return;
+  input = `${vertical}/${color}/${position}`;
+  const canvas = vertical ? {width: 52, height: 104} : {width: 280, height: 18};
+  const palette = {accent: [11, 121, 76], neutral: [104, 123, 113]};
+  const max = vertical ? 120 : 3;
+  const value = position * max / 2;
+  const valid = color !== "unknown" && position >= 0 && position <= 2;
+  try {
+    // Insert source
+    correct = valid && thickness === (vertical ? 52 : 18) && length * 2 === (vertical ? 103 : 279) * position;
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "Invalid chart value or palette key.") throw error;
+    correct = !valid;
+  }
+}
+
+export const zeroBasedScale = () => correct;
