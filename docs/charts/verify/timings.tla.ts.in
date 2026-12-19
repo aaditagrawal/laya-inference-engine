@@ -1,0 +1,86 @@
+// Each run starts with two paired rounds. Deliberately unsorted samples
+// have a known even median of 3 and a count of 4.
+function rounds(workload: string, variant: string) {
+  return [
+    {case: workload, variant, round: 0, samples_ms: [5, 2]},
+    {case: workload, variant, round: 1, samples_ms: [4, 1]},
+  ];
+}
+
+const stats = () => ({p50_ms: 3, samples: 4});
+const fixed = ["1-short", "1-long", "16-short"];
+const policy = "candidate";
+let input = "";
+let accepted = false;
+
+type Input = "clean" | "reordered" | "missingChanging" | "packageMedian" | "packageCount"
+  | "packageDuplicate" | "packageUnpaired" | "packageUnequal" | "packageNegative"
+  | "parity" | "concurrent" | "ownership" | "released" | "closeTwice" | "closedRequest"
+  | "recommendation" | "acceptance" | "source" | "original" | "holdout" | "rawLogits" | "rawHoldout"
+  | "best" | "nativeShort" | "candidateShort" | "nativeLong" | "candidateBatch" | "frontierCount"
+  | "frontierDuplicate" | "frontierUnpaired" | "frontierUnequal" | "frontierNegative";
+
+export function load(issue: Input) {
+  if (input !== "") return;
+  input = issue;
+  const publicRows = (workload: string) => ["balanced", "fast", "retained"].flatMap(v => rounds(workload, v));
+  const publicStats = () => ({balanced: stats(), fast: stats(), retained: stats()});
+  const packaged = {
+    fixed: {rows: fixed.flatMap(publicRows), rounds: 2, repeats_per_round: 2},
+    changing: {rows: publicRows("changing"), orders: [{round: 0, indices: [1, 0]}, {round: 1, indices: [0, 1]}]},
+    summary: {"1-short": publicStats(), "1-long": publicStats(), "16-short": publicStats(), changing: publicStats()},
+    metadata: {}, parity: {all_exact: issue !== "parity", owned_outputs: issue !== "ownership",
+      concurrent: {all_exact: issue !== "concurrent"}},
+    lifecycle: {all_owners_released: issue !== "released", idempotent_close: issue !== "closeTwice",
+      closed_request_rejected: issue !== "closedRequest"},
+  };
+  const latestFull = {
+    policy, metadata: {},
+    validation: {passed_actions: true, passed_current_engine: true, exact_actions_all: true, exact_logits_all: issue !== "rawLogits"},
+    timings: {rounds: 2, repeats_per_round: 2, rows: fixed.flatMap(w => [...rounds(w, "native"), ...rounds(w, policy)])},
+  };
+  const holdout = {variants: {candidate: {all_passed: true, all_exact: issue !== "rawHoldout"}}};
+  const pair = () => ({native: stats(), candidate: stats()});
+  const entry = {policy, accepted_after_both_suites: issue !== "acceptance",
+    source: issue === "source" ? "results/other.json" : "results/frontier/full-candidate.json",
+    original_gate_passed: true, original_exact: issue !== "original", holdout: {all_passed: true, all_exact: issue !== "holdout"},
+    timings: {"1-short": pair(), "1-long": pair(), "16-short": pair()}};
+  const frontier = {rows: [entry], recommended_variant: issue === "recommendation" ? "other" : policy,
+    best_measured_accepted_ms: issue === "best" ? 4 : 3};
+
+  if (issue === "reordered") latestFull.timings.rows.reverse();
+  if (issue === "missingChanging") delete packaged.summary.changing;
+  if (issue === "packageMedian") packaged.summary.changing.retained.p50_ms = 4;
+  if (issue === "packageCount") packaged.summary["1-short"].balanced.samples = 5;
+  if (issue === "nativeShort") entry.timings["1-short"].native.p50_ms = 4;
+  if (issue === "candidateShort") entry.timings["1-short"].candidate.p50_ms = 4;
+  if (issue === "nativeLong") entry.timings["1-long"].native.p50_ms = 4;
+  if (issue === "candidateBatch") entry.timings["16-short"].candidate.p50_ms = 4;
+  if (issue === "frontierCount") entry.timings["1-short"].candidate.samples = 5;
+  // Balanced and candidate respectively. Only the last sample changes;
+  // the pooled median stays at 3 even for unequal counts and negative time.
+  const row = packaged.fixed.rows[1];
+  const other = latestFull.timings.rows[3];
+  if (issue === "packageDuplicate") row.round = 0;
+  if (issue === "frontierDuplicate") other.round = 0;
+  if (issue === "packageUnpaired") row.round = 2;
+  if (issue === "frontierUnpaired") other.round = 2;
+  if (issue === "packageNegative") row.samples_ms[1] = -1;
+  if (issue === "frontierNegative") other.samples_ms[1] = -1;
+  if (issue === "packageUnequal") {
+    row.samples_ms.push(3);
+    packaged.summary["1-short"].balanced.samples = 5;
+  }
+  if (issue === "frontierUnequal") {
+    other.samples_ms.push(3);
+    entry.timings["1-short"].candidate.samples = 5;
+  }
+  try {
+    // Insert source
+    accepted = true;
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "Error") throw error;
+  }
+}
+
+export const consistentTimings = () => accepted === (input === "clean" || input === "reordered");
