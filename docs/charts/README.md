@@ -62,3 +62,33 @@ implementation; the chart does not claim a speedup from extraction itself. The s
 measures separate native, compiled and AOT deployment modes; it does not report
 startup for the latest optimized BF16 configuration. Exactness checks use
 synthetic implementation-parity fixtures, not labeled model-quality data.
+
+## Check chart invariants
+
+From `docs/charts`, after `bun install --frozen-lockfile`, run the regression
+tests and [TLA-ts](https://tla-ts.com/) locally (Bun 1.4.4 and Node 26.15.1).
+These checks do not need Chromium, Dither Kit or a GPU.
+
+```bash
+bun test verify
+out=$(mktemp -d)
+bun verify/prepare.ts "$out"
+npx --yes tla@0.0.22 "$out"/*.tla.ts -frame -strictThrows -noTE -continue -difftrace
+```
+
+[The generator](verify/prepare.ts) inserts the current source into the model
+templates. Regenerate after every change. `ProgramCode` line numbers refer to
+generated TLA+, so use the action arguments and `event` values to trace a failure:
+
+| Action | Production behavior and bounds |
+| --- | --- |
+| `append(value)` | [Median](src/data.ts): empty input and all sequences of up to four samples from 1, 2 and 10. Compare with independent rank counts. |
+| `scale(vertical, color, position)` | [DitherBar](src/main.tsx): horizontal and vertical spans, three palette keys, five positions from −50% to 150% of the axis. Checks length and rejection before painting. |
+| `load(issue)` | [Paired measurements](src/data.ts): two rounds of two samples, four package workloads and three frontier workloads. [32 inputs](verify/timings.tla.ts.in) include clean and reordered data plus one discrepancy at a time. The Bun tests also mutate the full reports in memory. |
+| `start(name)` then `next()` | [Renderer](render.ts): replay [nine recorded executions](verify/observe.ts) one event at a time. Bun runs the actual script with Vite and Playwright doubles in isolated directories. Check cleanup attempts, error reporting and the final file count. |
+
+The renderer buffers both themes and their provenance until capture and cleanup
+succeed. The final disk writes are separate, so a disk failure can still leave a
+partial set. The models assume stable inputs, the benchmark producer's zero-based
+rounds and fixed repeat counts, and settling promises. They do not check arbitrary
+JSON, other async schedules, browser pixels, or the inference engine.

@@ -7,6 +7,7 @@ import latency from "../../../results/latency-optimizations/summary.json";
 import serving from "../../../results/latency-optimizations/serving/confirmation-summary.json";
 import startup from "../../../results/latency-optimizations/aot/final-offline/matrix-summary.json";
 import frontier from "../../../results/frontier/summary.json";
+import holdout from "../../../results/frontier/holdout-native-format.json";
 import latestFull from "../../../results/frontier/full-bf16-splitk-exact-short-compiled-attn-native-reduce-norm-token-tables-mlp-geglu-unpacked-head-kernels-host-batch-attention-special-global-attention-host-runtime-native-format.json";
 import packaged from "../../../results/fast-package.json";
 
@@ -39,22 +40,51 @@ function median(values: number[]) {
   return sorted.length % 2 ? required(sorted[middle]) : (required(sorted[middle - 1]) + required(sorted[middle])) / 2;
 }
 
+type Timings = {
+  rows: {case: string; variant: string; round: number; samples_ms: number[]}[];
+  rounds: number;
+  repeats_per_round: number;
+};
+
+function measurement(source: Timings, workload: string, variant: string, summary: Record<string, unknown>) {
+  // The producer shuffles variants within each zero-based round. A pooled
+  // median alone cannot detect duplicated rounds or missing paired requests.
+  const rounds = source.rows.filter(row => row.case === workload && row.variant === variant)
+    .sort((a, b) => a.round - b.round);
+  if (rounds.length !== source.rounds || rounds.some((row, index) =>
+    row.round !== index || row.samples_ms.length !== source.repeats_per_round)) {
+    throw new Error(`Incomplete paired rounds: ${workload}/${variant}`);
+  }
+  const samples = rounds.flatMap(row => row.samples_ms);
+  if (samples.some(value => !Number.isFinite(value) || value <= 0)) {
+    throw new Error(`Invalid latency sample: ${workload}/${variant}`);
+  }
+  const p50_ms = median(samples);
+  const reported = summary[variant];
+  if (!reported || typeof reported !== "object" || !("p50_ms" in reported) || !("samples" in reported) ||
+      reported.p50_ms !== p50_ms || reported.samples !== samples.length) {
+    throw new Error(`Raw samples disagree with summary: ${workload}/${variant}`);
+  }
+  return {variant, p50_ms, samples: samples.length, rounds: rounds.length};
+}
+
+const fixedWorkloads = ["1-short", "1-long", "16-short"] as const;
+for (const workload of [...fixedWorkloads, "changing"]) {
+  if (!(workload in packaged.summary)) throw new Error(`Missing package summary: ${workload}`);
+}
+const changing = {
+  rows: packaged.changing.rows,
+  rounds: packaged.changing.orders.length,
+  repeats_per_round: required(packaged.changing.orders[0]).indices.length,
+};
 export const publicWorkloads = Object.entries(packaged.summary).map(([workload, summary]) => {
-  const source = workload === "changing" ? packaged.changing.rows : packaged.fixed.rows;
-  const variants = ["balanced", "fast", "retained"].map(variant => {
-    const rounds = source.filter(row => row.case === workload && row.variant === variant);
-    const samples = rounds.flatMap(row => row.samples_ms);
-    const p50_ms = median(samples);
-    const reported = required(Object.entries(summary).find(([key]) => key === variant))[1];
-    if (typeof reported !== "object" || reported === null || !("p50_ms" in reported) || reported.p50_ms !== p50_ms || reported.samples !== samples.length) {
-      throw new Error(`Raw package samples disagree with summary: ${workload}/${variant}`);
-    }
-    return {variant, p50_ms, samples: samples.length, rounds: rounds.length};
-  });
+  const source = workload === "changing" ? changing : packaged.fixed;
+  const variants = ["balanced", "fast", "retained"].map(variant => measurement(source, workload, variant, summary));
   return {workload, balanced: variants[0], fast: variants[1], retained: variants[2], reduction_percent: 100 * (1 - variants[1].p50_ms / variants[0].p50_ms)};
 });
 const publicShort = required(publicWorkloads.find(row => row.workload === "1-short"));
-if (!packaged.parity.all_exact || !packaged.parity.concurrent.all_exact || !packaged.lifecycle.all_owners_released) {
+if (!packaged.parity.all_exact || !packaged.parity.concurrent.all_exact || !packaged.parity.owned_outputs ||
+    !packaged.lifecycle.all_owners_released || !packaged.lifecycle.idempotent_close || !packaged.lifecycle.closed_request_rejected) {
   throw new Error("The public-mode chart requires a passing package validation.");
 }
 export const publicModes = [
@@ -73,19 +103,23 @@ export const publicMeasurement = {
 };
 
 const latestSummary = required(frontier.rows.find(row => row.policy === latestFull.policy));
-if (frontier.recommended_variant !== latestFull.policy || !latestSummary.accepted_after_both_suites) {
+const latestHoldout = required(Object.entries(holdout.variants).find(([policy]) => policy === latestFull.policy))[1];
+const validation = latestFull.validation;
+if (frontier.recommended_variant !== latestFull.policy || !latestSummary.accepted_after_both_suites ||
+    latestSummary.source !== `results/frontier/full-${latestFull.policy}.json` ||
+    !latestSummary.original_gate_passed || !latestSummary.original_exact ||
+    !latestSummary.holdout?.all_passed || !latestSummary.holdout.all_exact ||
+    !validation.passed_current_engine || !validation.passed_actions || !validation.exact_logits_all || !validation.exact_actions_all ||
+    !latestHoldout.all_passed || !latestHoldout.all_exact) {
   throw new Error("Update the latest chart to the accepted recommended result.");
 }
-export const latestWorkloads = ["1-short", "1-long", "16-short"].map(workload => {
-  const variants = ["native", latestFull.policy].map(variant => {
-    const rounds = latestFull.timings.rows.filter(row => row.case === workload && row.variant === variant);
-    const samples = rounds.flatMap(row => row.samples_ms);
-    return {variant, p50_ms: median(samples), samples: samples.length, rounds: rounds.length};
-  });
+export const latestWorkloads = fixedWorkloads.map(workload => {
+  const variants = ["native", latestFull.policy].map(variant =>
+    measurement(latestFull.timings, workload, variant, latestSummary.timings[workload]));
   return {workload, baseline: variants[0], optimized: variants[1], reduction_percent: 100 * (1 - variants[1].p50_ms / variants[0].p50_ms)};
 });
 const latestShort = latestWorkloads[0];
-if (latestShort.optimized.p50_ms !== frontier.best_measured_accepted_ms || latestShort.baseline.p50_ms !== latestSummary.timings["1-short"].native.p50_ms) {
+if (latestShort.optimized.p50_ms !== frontier.best_measured_accepted_ms) {
   throw new Error("Raw latest timing samples disagree with the frontier summary.");
 }
 export const latest = [
